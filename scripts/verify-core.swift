@@ -45,6 +45,9 @@ func verify() throws {
         throw securityError?.takeRetainedValue() ?? NSError(domain: "EphemeralTestKey", code: 1)
     }
     let certData = try LocalCertificate.create(key: securityKey)
+    if let path = ProcessInfo.processInfo.environment["DF_TEST_CERT_DER"] {
+        try certData.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
     guard let certificate = SecCertificateCreateWithData(nil, certData as CFData) else {
         throw NSError(domain: "CertificateDecode", code: 1)
     }
@@ -53,6 +56,21 @@ func verify() throws {
         throw NSError(domain: "CertificatePublicKey", code: 1)
     }
     try check(rawCertificateKey == key.publicKey.x963Representation, "certificate key binding")
+    if let path = ProcessInfo.processInfo.environment["DF_CONTROL_CERT_DER"] {
+        guard let control = SecCertificateCreateWithData(nil, try Data(contentsOf: URL(fileURLWithPath: path)) as CFData)
+        else { throw NSError(domain: "Control certificate decode", code: 1) }
+        var controlTrust: SecTrust?
+        guard SecTrustCreateWithCertificates(control, SecPolicyCreateBasicX509(), &controlTrust) == errSecSuccess,
+              let controlTrust else { throw NSError(domain: "Control trust creation", code: 1) }
+        SecTrustSetAnchorCertificates(controlTrust, [control] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(controlTrust, true)
+        SecTrustSetNetworkFetchAllowed(controlTrust, false)
+        var controlError: CFError?
+        if !SecTrustEvaluateWithError(controlTrust, &controlError) {
+            throw controlError ?? NSError(domain: "Control trust", code: 1)
+        }
+        print("PASS: independent control certificate")
+    }
     // System trust is a separate integration check; it failed with OSStatus -26276 in
     // the managed environment. Keep it explicit and mandatory in the full XCTest suite.
     if CommandLine.arguments.contains("--system-trust") {

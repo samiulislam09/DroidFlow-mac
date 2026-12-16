@@ -21,7 +21,7 @@ DF_BUILD_ROOT=/private/tmp/droidflow-development scripts/swift.sh build
 DF_BUILD_ROOT=/private/tmp/droidflow-development scripts/verify-core.sh
 ```
 
-verify-core.sh runs explicit Foundation/CryptoKit/Security smoke checks against the actual core object files; it does not substitute for the XCTest suite or hardware validation. It uses ephemeral keys and synthetic fixtures and never writes a production Keychain identity. Certificate system-trust validation is a separate integration check: `scripts/verify-core.sh --system-trust`. That check returned OSStatus -26276 here; system LibreSSL chain verification also failed. See IMPLEMENTATION_STATUS.md. The default passing smoke checks include certificate encoding/key binding only; the full XCTest suite retains mandatory trust evaluation. Build-only execution never launches the app or phone probe.
+verify-core.sh runs explicit Foundation/CryptoKit/Security smoke checks against the actual core object files; it does not substitute for the XCTest suite or hardware validation. It uses ephemeral keys and synthetic fixtures and never writes a production Keychain identity. Certificate system-trust validation is a separate integration check: `scripts/verify-core.sh --system-trust`. That check returned OSStatus -26276 here; the same error occurred for an independent root certificate. The original setup certificate also failed LibreSSL verification. The updated certificate passed OpenSSL 3 and the JVM pin check. See IMPLEMENTATION_STATUS.md. The default passing smoke checks include certificate encoding/key binding only; the full XCTest suite retains mandatory trust evaluation. Build-only execution never launches the app or phone probe.
 
 ## Xcode checks (full Xcode required)
 
@@ -55,6 +55,13 @@ open dist/CallAudioProbe.app --args --connect-paired-phone AA-BB-CC-DD-EE-FF
 
 For visible stdout, launch `dist/CallAudioProbe.app/Contents/MacOS/CallAudioProbe --connect-paired-phone ADDRESS` from Terminal; use the bundle if Bluetooth privacy requires its usage description. The probe connects HFP/SCO for at most 30 seconds and lists CoreAudio stream counts. It does not route/record audio or place/accept calls. Exit 0 proves SCO connection only. No actual hardware probe has run in this session.
 
-## Handoff
+## Optional protocol interoperability test
 
-Read AGENTS.md and IMPLEMENTATION_STATUS.md. The user requested their own commit after setup. Leave changes uncommitted and do not continue Phase 1 until asked. Neither repository has a remote configured.
+From a workspace containing both repositories, run the following commands with Swift and a working Android Gradle environment. The normal build and unit suites do not need the companion checkout.
+
+```sh
+droidflow-macos/scripts/verify-core.sh --build-interop
+DF_SWIFT_TEST_PEER="$PWD/droidflow-macos/.build/interop-peer" droidflow-android/gradlew -p droidflow-android :core:protocol:interopPeer
+```
+
+If DF_BUILD_ROOT is set, use the absolute peer path printed by the first command. The Kotlin test launches the Swift executable locally. It exchanges synthetic protocol frames through pipes and validates an ephemeral Swift certificate using the same verifier as the Android app. No production Keychain identity, phone, socket or remote service participates.

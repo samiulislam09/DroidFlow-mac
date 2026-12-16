@@ -47,7 +47,7 @@ public struct Envelope: Codable, Sendable {
             guard Data(base64Encoded: p.publicKey)?.count == 65,
                   let signature = Data(base64Encoded: p.signature), (8...80).contains(signature.count),
                   !p.name.isEmpty, p.name.utf8.count <= 128,
-                  p.secret == nil || Data(base64Encoded: p.secret!)?.count == 32 else { throw WireError.malformed }
+                  p.secret.map({ Data(base64Encoded: $0)?.count == 32 }) ?? true else { throw WireError.malformed }
             guard type != "pairing.request" || p.secret != nil else { throw WireError.malformed }
         case "auth.accepted":
             guard try decode(Accepted.self).capabilities.count <= 32 else { throw WireError.malformed }

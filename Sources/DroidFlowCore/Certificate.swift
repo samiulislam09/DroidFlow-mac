@@ -22,19 +22,24 @@ public enum LocalCertificate {
         let name = seq(der(0x31, seq(oid([0x55, 4, 3]), der(0x0c, Data("DroidFlow Local Identity".utf8)))))
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMddHHmmss'Z'"
-        let validity = seq(der(0x18, Data(formatter.string(from: now.addingTimeInterval(-86400)).utf8)),
-                           der(0x18, Data(formatter.string(from: now.addingTimeInterval(5 * 365 * 86400)).utf8)))
+        func time(_ date: Date) -> Data {
+            let utc = date.timeIntervalSince1970 < 2524608000 // RFC 5280 section 4.1.2.5
+            formatter.dateFormat = utc ? "yyMMddHHmmss'Z'" : "yyyyMMddHHmmss'Z'"
+            return der(utc ? 0x17 : 0x18, Data(formatter.string(from: date).utf8))
+        }
+        let validity = seq(time(now.addingTimeInterval(-3600)), time(now.addingTimeInterval(5 * 365 * 86400)))
         let spki = seq(seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1]),
                            oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7])), der(3, Data([0]) + raw))
         let basicConstraints = seq(oid([0x55, 0x1d, 0x13]), der(1, Data([0xff])), der(4, seq()))
         let keyUsage = seq(oid([0x55, 0x1d, 0x0f]), der(1, Data([0xff])), der(4, der(3, Data([7, 0x80]))))
         let serverAuth = seq(oid([0x55, 0x1d, 0x25]), der(4, seq(oid([0x2b, 6, 1, 5, 5, 7, 3, 1]))))
+        // OkHttp resolves this name only through a per-connection LAN address mapping.
+        let san = seq(oid([0x55, 0x1d, 0x11]), der(4, seq(der(0x82, Data("droidflow.local".utf8)))))
         var serial = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, serial.count, &serial) == errSecSuccess else { throw WireError.malformed }
         serial[0] = (serial[0] & 0x7f) | 1
         let tbs = seq(der(0xa0, der(2, Data([2]))), der(2, Data(serial)), algorithm, name, validity, name, spki,
-                      der(0xa3, seq(basicConstraints, keyUsage, serverAuth)))
+                      der(0xa3, seq(basicConstraints, keyUsage, serverAuth, san)))
         guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, tbs as CFData, &error) as Data? else {
             throw error?.takeRetainedValue() ?? NSError(domain: "Certificate", code: 2)
         }

@@ -3,15 +3,8 @@ import Security
 import CryptoKit
 import DroidFlowCore
 
-struct TrustedDevice: Codable, Identifiable {
-    let id: String
-    let name: String
-    let publicKey: Data
-    let pairedAt: Date
-    var capabilities: [String]
-}
-
 enum Vault {
+    enum IdentityError: Error { case keyUnavailable, mismatchedCertificate }
     static let service = "org.droidflow.mac"
     static func read(_ account: String) throws -> Data? {
         var result: CFTypeRef?
@@ -31,7 +24,7 @@ enum Vault {
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
     static func identity() throws -> (SecIdentity, String) {
-        let label = "org.droidflow.mac.tls.v1"
+        let label = "org.droidflow.mac.tls.v2"
         var result: CFTypeRef?
         let status = SecItemCopyMatching([kSecClass: kSecClassCertificate, kSecAttrLabel: label,
             kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &result)
@@ -50,7 +43,7 @@ enum Vault {
                 guard let generated = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
                     kSecAttrKeySizeInBits: 256, kSecPrivateKeyAttrs: [kSecAttrIsPermanent: true,
                         kSecAttrApplicationTag: tag, kSecAttrLabel: label]] as CFDictionary, &error) else {
-                    throw error!.takeRetainedValue()
+                    throw error?.takeRetainedValue() ?? NSError(domain: NSOSStatusErrorDomain, code: Int(errSecNotAvailable))
                 }
                 key = generated
             } else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(keyStatus)) }
@@ -63,7 +56,20 @@ enum Vault {
         var identity: SecIdentity?
         let found = SecIdentityCreateWithCertificate(nil, certificate, &identity)
         guard found == errSecSuccess, let identity else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(found)) }
-        let digest = SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02x", $0) }.joined()
+        // Exercise the actual Keychain identity before advertising a QR. A locked
+        // key or an access prompt during a remote handshake can consume its deadline.
+        var leaf: SecCertificate?
+        var key: SecKey?
+        guard SecIdentityCopyCertificate(identity, &leaf) == errSecSuccess, let leaf,
+              SecCertificateCopyData(leaf) as Data == SecCertificateCopyData(certificate) as Data,
+              let publicKey = SecCertificateCopyKey(leaf) else { throw IdentityError.mismatchedCertificate }
+        let challenge = Data(SHA256.hash(data: Data(UUID().uuidString.utf8)))
+        guard SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key,
+              let signature = SecKeyCreateSignature(key, .ecdsaSignatureDigestX962SHA256, challenge as CFData, nil)
+        else { throw IdentityError.keyUnavailable }
+        guard SecKeyVerifySignature(publicKey, .ecdsaSignatureDigestX962SHA256, challenge as CFData, signature, nil)
+        else { throw IdentityError.mismatchedCertificate }
+        let digest = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
         return (identity, digest)
     }
     static func randomSecret() throws -> String {
