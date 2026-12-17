@@ -4,6 +4,14 @@
 
 The two projects are on main. Setup was committed by the owner. This phase has source implementations and an offline interoperability test. The owner reported that the first local Android test build timed out after 10–15 seconds with the Mac still displaying the QR code. The failing transport stage was not recorded. A live connection remains unverified.
 
+### Listener check · Mac test build 4
+
+Android reported a SocketException during TLS. This does not identify which endpoint closed the connection. One Mac instance was listening. The development environment denied a direct connection with EPERM.
+
+LinkModel now binds the listener to the private IPv4 address shown in the QR and rebinds on address changes. The WebSocket upgrade runs on a separate queue. ListenerCheck connects to the advertised port once per listener start, checks the certificate pin and SSL trust for droidflow.local, and waits for a fresh challenge. The check uses the same server code as a phone through challenge delivery. It cannot submit a proof or add a trusted phone. DroidFlowApp shows the result separately from remote pairing progress. The Xcode project includes the new file.
+
+Swift smoke checks in scripts/verify-core.swift passed, including PhoneSession validation of the local challenge, a different server and expiry. The protocol copies match. The live check still requires a real Mac. Verify pairing and an acknowledged snapshot with Android Build 3 before advancing to notification sync.
+
 ### TLS and concurrent listeners · Test build 3
 
 The owner reported “TLS failed” on Android after reopening Build 2. The generic message does not establish whether the certificate was rejected. Vault now signs and verifies a test challenge using the selected Keychain identity before advertising. LinkModel explicitly advertises HTTP/1.1 via ALPN for the WebSocket upgrade and displays the system TLS error. SecureChannel, PinnedServer and ConnectionManager distinguish certificate checks from timeouts and failures after certificate verification. InteropPeer checks the exact rejection reason for a changed pin.

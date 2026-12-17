@@ -2,6 +2,12 @@
 
 No item below has passed on physical devices in this session. Record date, device/model, Android/One UI version, Mac model/macOS version, build commit, granted permissions, network topology and observed results. Redact all personal data. Use a consenting second caller; do not record audio without consent and never use emergency numbers for testing.
 
+## Listener check
+
+- [ ] Start sharing with one Mac copy. Confirm the local check reports success within 12 seconds, with no trusted phone or approval dialog created by the check.
+- [ ] On the phone, scan a fresh QR and verify the address and fingerprint before tapping Trust and pair. Record the Mac check result and the separate remote connection status. Keep the QR private.
+- [ ] Change networks and confirm the address, listener and check refresh. The previous QR must no longer work.
+
 ## Phase 0 call-audio gate
 
 - [ ] Build CallAudioProbe for Intel and arm64; package with Bluetooth usage description when required.

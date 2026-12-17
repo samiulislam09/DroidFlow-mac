@@ -22,6 +22,12 @@ func verify() throws {
     let now: Int64 = 1_760_000_000_000
     let device = "11111111-1111-4111-8111-111111111111"
     let session = "22222222-2222-4222-8222-222222222222"
+    let probe = try PhoneSession(serverId: device, now: now)
+    let challenge = try JSONEncoder().encode(probe.drain()[0])
+    try PhoneSession.validateLocalChallenge(challenge, serverId: device, now: now + 1)
+    try check(rejects { try PhoneSession.validateLocalChallenge(challenge, serverId: session, now: now) }, "wrong listener")
+    try check(rejects { try PhoneSession.validateLocalChallenge(challenge, serverId: device, now: now + 15_000) }, "stale challenge")
+    try check(probe.peer == nil, "local check cannot grant trust")
     let message = Envelope(type: "heartbeat", deviceId: device, sessionId: session, sequence: 1,
                            payload: ["sentAt": .number(Double(now))], timestamp: now)
     var state = SessionGuard(deviceId: device, sessionId: session)

@@ -55,6 +55,9 @@ private struct Dashboard: View {
                     Button(link.enabled ? "Stop sharing" : "Start sharing") {
                         if link.enabled { link.stop() } else { link.start() }
                     }.keyboardShortcut("s", modifiers: [.command, .shift])
+                    if let check = link.checkStatus {
+                        Text(check).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let progress = link.pairingStatus {
                         Text(progress).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }

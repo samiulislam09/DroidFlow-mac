@@ -10,7 +10,11 @@ private final class Client {
     let created = Date()
     var session: PhoneSession?
     var writes = 0
-    init(_ connection: NWConnection) { self.connection = connection }
+    let localCheck: Bool
+    init(_ connection: NWConnection, localCheck: Bool) {
+        self.connection = connection
+        self.localCheck = localCheck
+    }
 }
 
 @MainActor
@@ -22,6 +26,9 @@ final class LinkModel: ObservableObject {
     @Published private(set) var updated: Date?
     @Published private(set) var status = "Sharing is off"
     @Published private(set) var pairingStatus: String?
+    @Published private(set) var checkStatus: String?
+    private var check: ListenerCheck?
+    private var boundAddress: String?
     @Published private(set) var multipleCopies = false
     @Published private(set) var port: UInt16?
     @Published private(set) var enabled = false
@@ -73,6 +80,13 @@ final class LinkModel: ObservableObject {
         guard listener == nil, !asleep else { return }
         error = nil
         do {
+            refreshAddress()
+            guard let address, let ip = IPv4Address(address) else {
+                enabled = true
+                recover()
+                return
+            }
+            boundAddress = address
             try loadTrust()
             if let stored = try Vault.read("server.v1") {
                 serverId = String(decoding: stored, as: UTF8.self)
@@ -91,11 +105,12 @@ final class LinkModel: ObservableObject {
             let parameters = NWParameters(tls: tls)
             // Invitations and Android discovery both use private IPv4 addresses.
             (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
-            parameters.prohibitedInterfaceTypes = [.cellular, .loopback, .other]
+            // Pin the listener to the address in the QR, even on multihomed Macs.
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(ip), port: .any)
             let webSocket = NWProtocolWebSocket.Options()
             webSocket.maximumMessageSize = 65536
             webSocket.autoReplyPing = true
-            webSocket.setClientRequestHandler(.main) { _, headers in
+            webSocket.setClientRequestHandler(.global(qos: .userInitiated)) { _, headers in
                 let browser = headers.contains { $0.name.lowercased() == "origin" }
                 return NWProtocolWebSocket.Response(status: browser ? .reject : .accept, subprotocol: nil)
             }
@@ -110,7 +125,9 @@ final class LinkModel: ObservableObject {
                         self.port = server.port?.rawValue
                         self.retry = 0
                         self.refreshAddress()
+                        guard self.address == self.boundAddress else { self.recover(); return }
                         self.status = "Waiting for a phone"
+                        self.checkListener()
                     case .failed, .waiting: self.recover()
                     default: break
                     }
@@ -131,10 +148,7 @@ final class LinkModel: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, let monitor, self.pathMonitor === monitor else { return }
                     self.refreshAddress()
-                    if let invitation = self.invitation, invitation.host != self.address {
-                        self.invitation = nil
-                        self.pairingStatus = "Mac address changed. Generate a new code."
-                    }
+                    if self.address != self.boundAddress { self.recover() }
                 }
             }
             monitor.start(queue: .main)
@@ -170,6 +184,10 @@ final class LinkModel: ObservableObject {
     }
 
     private func shutdown() {
+        check?.cancel()
+        check = nil
+        checkStatus = nil
+        boundAddress = nil
         restart?.cancel()
         timer?.cancel()
         pathMonitor?.cancel()
@@ -188,8 +206,22 @@ final class LinkModel: ObservableObject {
         shutdown()
     }
 
+    private func checkListener() {
+        guard let port, let address, check == nil else { return }
+        let probe = ListenerCheck()
+        check = probe
+        checkStatus = "Checking this Mac’s secure listener…"
+        probe.start(address: address, port: port, fingerprint: fingerprint, serverID: serverId) { [weak self] message in
+            guard let self else { return }
+            for client in self.clients.values where client.localCheck { self.close(client) }
+            self.checkStatus = message
+            self.check = nil
+        }
+    }
+
     func invite() {
         refreshAddress()
+        guard address == boundAddress else { recover(); return }
         guard let port, let address, pending == nil else {
             error = "Connect the Mac to a private IPv4 network to pair."
             return
@@ -241,6 +273,13 @@ final class LinkModel: ObservableObject {
     }
 
     private func accept(_ connection: NWConnection) {
+        guard case let .hostPort(.ipv4(remote), _) = connection.endpoint,
+              Self.privateAddress(remote) || remote.isLoopback else { connection.cancel(); return }
+        let localCheck = remote.isLoopback || remote.rawValue == boundAddress.flatMap({ IPv4Address($0)?.rawValue })
+        if localCheck && (check == nil || clients.values.contains(where: { $0.localCheck })) {
+            connection.cancel()
+            return
+        }
         attempts.removeAll { Date().timeIntervalSince($0) >= 60 }
         guard clients.count < 6, attempts.count < 24 else {
             if invitation != nil { pairingStatus = "Too many connections. Wait a minute and generate a new code." }
@@ -248,9 +287,9 @@ final class LinkModel: ObservableObject {
             return
         }
         attempts.append(Date())
-        let client = Client(connection)
+        let client = Client(connection, localCheck: localCheck)
         clients[ObjectIdentifier(client)] = client
-        if invitation != nil { pairingStatus = "Connection received. Opening a secure WebSocket…" }
+        if !localCheck, invitation != nil { pairingStatus = "Connection received. Opening a secure WebSocket…" }
         connection.stateUpdateHandler = { [weak self, weak client] state in
             MainActor.assumeIsolated {
                 guard let self, let client else { return }
@@ -260,12 +299,12 @@ final class LinkModel: ObservableObject {
                     do {
                         client.session = try PhoneSession(serverId: self.serverId, now: self.now)
                         try self.flush(client)
-                        if self.invitation != nil { self.pairingStatus = "Secure WebSocket open. Waiting for the phone’s proof…" }
+                        if !client.localCheck, self.invitation != nil { self.pairingStatus = "Secure WebSocket open. Waiting for the phone’s proof…" }
                         self.read(client)
                     } catch { self.fail(client, error) }
                 case .failed(let failure): self.fail(client, failure)
                 case .waiting:
-                    if self.invitation != nil { self.pairingStatus = "Connection received. Waiting for the network…" }
+                    if !client.localCheck, self.invitation != nil { self.pairingStatus = "Connection received. Waiting for the network…" }
                 case .cancelled: self.close(client)
                 default: break
                 }
@@ -274,10 +313,18 @@ final class LinkModel: ObservableObject {
         connection.start(queue: .main)
     }
 
+    private static func privateAddress(_ ip: IPv4Address) -> Bool {
+        let bytes = ip.rawValue
+        return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+            (bytes[0] == 192 && bytes[1] == 168)
+    }
+
     private func read(_ client: Client) {
         client.connection.receiveMessage { [weak self, weak client] data, context, complete, error in
             MainActor.assumeIsolated {
                 guard let self, let client, let session = client.session else { return }
+                // The check uses the real challenge path but can never submit a proof.
+                if client.localCheck { self.close(client); return }
                 let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
                 if let error { self.fail(client, error); return }
                 guard complete, let data, metadata?.opcode == .text else {
@@ -349,7 +396,7 @@ final class LinkModel: ObservableObject {
 
     private func fail(_ client: Client, _ failure: Error) {
         guard clients[ObjectIdentifier(client)] === client else { return }
-        if invitation != nil || client === approving {
+        if !client.localCheck && (invitation != nil || client === approving) {
             let stage = client === approving ? "Approval" : client.session == nil ? "Secure WebSocket setup" : "Phone verification"
             switch failure {
             case NWError.tls(let code):

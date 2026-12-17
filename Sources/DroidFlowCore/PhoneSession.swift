@@ -13,6 +13,17 @@ public struct PhoneIdentity: Codable, Identifiable, Equatable {
 /// Owned by the listener's main actor. One challenge per TLS connection.
 /// The invitation is shared across all connections, never copied into a session.
 public final class PhoneSession {
+    /// The listener check ends here. No invitation or authentication proof is needed.
+    public static func validateLocalChallenge(_ data: Data, serverId: String, now: Int64) throws {
+        let frame = try Envelope.parse(data)
+        guard frame.type == "auth.challenge", frame.deviceId == serverId, frame.sequence == 1
+        else { throw WireError.unauthorized }
+        let challenge = try frame.decode(Challenge.self)
+        guard challenge.serverId == serverId else { throw WireError.unauthorized }
+        guard frame.timestamp <= now, frame.timestamp > now - 15_000, challenge.expiresAt > now,
+              challenge.expiresAt == frame.timestamp + 15_000 else { throw WireError.expired }
+    }
+
     public enum Event {
         case approve(PhoneIdentity)
         case connected(PhoneIdentity)
